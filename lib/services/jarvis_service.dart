@@ -113,6 +113,8 @@ class JarvisService extends ChangeNotifier {
   bool get isInJarvisMode => _isInJarvisMode;
   bool _isAwake = false;
   bool get isAwake => _isAwake;
+  bool _isProcessingCommand = false;
+  List<String> _lastCandidates = const [];
 
   VoidCallback? onWakeWordTriggered;
 
@@ -164,22 +166,46 @@ class JarvisService extends ChangeNotifier {
 
     _voice.soundLevel.addListener(() {
       _soundLevel = _voice.soundLevel.value;
-      notifyListeners();
     });
 
-    _voice.onSpeechStatus = (status) {
+    _voice.speechStatus.addListener(() {
+      final status = _voice.speechStatus.value;
+      if (status.isEmpty) return;
       if (status == 'endOfSpeech') {
-        if (_isAwake && _lastUserSpeech.isNotEmpty) {
+        if ((_isAwake || !_shouldListenContinuously) &&
+            _lastUserSpeech.trim().isNotEmpty) {
           _speechSilenceTimer?.cancel();
           _speechSilenceTimer = Timer(const Duration(milliseconds: 350), () {
             final trimmed = _lastUserSpeech.trim();
             if (trimmed.isNotEmpty) {
-              unawaited(_handleSpeechResult(trimmed));
+              unawaited(_handleSpeechResult(trimmed, _lastCandidates));
             }
           });
         }
+      } else if (status.startsWith('error:')) {
+        final code = status.substring(6);
+        debugPrint(
+          '[JarvisService] Speech error status: $status (${_voice.lastError.value})',
+        );
+        if ((code == '7' || code == '6') &&
+            (_isAwake || !_shouldListenContinuously) &&
+            _lastUserSpeech.trim().isNotEmpty) {
+          _speechSilenceTimer?.cancel();
+          unawaited(
+            _handleSpeechResult(_lastUserSpeech.trim(), _lastCandidates),
+          );
+          return;
+        }
+        if ((code == '9' || code == '3') && _phase == JarvisPhase.listening) {
+          _isAwake = false;
+          _awakeTimer?.cancel();
+          _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
+          _statusMessage =
+              'ERROR // ${(_voice.lastError.value ?? status).toUpperCase()}';
+          notifyListeners();
+        }
       }
-    };
+    });
 
     _voice.isSpeaking.addListener(() {
       if (_voice.isSpeaking.value) {
@@ -193,8 +219,9 @@ class JarvisService extends ChangeNotifier {
           _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
           notifyListeners();
         }
-        // Continuous listening trigger: when speech output finishes, resume passive wake-word listening
-        if (_shouldListenContinuously) {
+        // Continuous listening trigger: when speech output finishes outside an active command,
+        // resume passive wake-word listening.
+        if (_shouldListenContinuously && !_isProcessingCommand) {
           if (_isAwake) {
             _keepAwake();
           }
@@ -204,11 +231,21 @@ class JarvisService extends ChangeNotifier {
     });
 
     _voice.listeningNotifier.addListener(() {
-      if (!_voice.listeningNotifier.value) {
-        if (_phase == JarvisPhase.listening) {
-          _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
-          notifyListeners();
+      if (!_voice.listeningNotifier.value && _phase == JarvisPhase.listening) {
+        final pending = _lastUserSpeech.trim();
+        if (pending.isNotEmpty && (_isAwake || !_shouldListenContinuously)) {
+          unawaited(_handleSpeechResult(pending, _lastCandidates));
+          return;
         }
+        _isAwake = false;
+        _awakeTimer?.cancel();
+        _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
+        _statusMessage = _voice.lastError.value != null
+            ? 'ERROR // ${_voice.lastError.value!.toUpperCase()}'
+            : (_shouldListenContinuously
+                ? 'STANDBY // SAY "HEY JARVIS"'
+                : 'READY // TAP TO TALK');
+        notifyListeners();
       }
     });
 
@@ -243,12 +280,10 @@ class JarvisService extends ChangeNotifier {
   void _keepAwake() {
     _awakeTimer?.cancel();
     _awakeTimer = Timer(const Duration(seconds: 15), () {
-      if (_phase != JarvisPhase.executing) {
-        _isAwake = false;
-        _statusMessage = _shouldListenContinuously
-            ? 'STANDBY // SAY "HEY JARVIS"'
-            : 'READY // TAP TO TALK';
-        notifyListeners();
+      if (_phase != JarvisPhase.executing &&
+          _phase != JarvisPhase.thinking &&
+          _phase != JarvisPhase.speaking) {
+        _standDown();
       }
     });
   }
@@ -262,6 +297,7 @@ class JarvisService extends ChangeNotifier {
     _isAwake = false;
     _awakeTimer?.cancel();
     _lastUserSpeech = '';
+    _lastCandidates = const [];
     _statusMessage = _shouldListenContinuously
         ? 'STANDBY // SAY "HEY JARVIS"'
         : 'READY // TAP TO TALK';
@@ -303,6 +339,13 @@ class JarvisService extends ChangeNotifier {
   void ensureAlwaysOnRunning() {
     if (!SettingsService.instance.jarvisAlwaysOn) return;
     startListening();
+  }
+
+  /// Restores Jarvis wake-word / HUD listening after external one-shot dictation ends.
+  void resumeAfterExternalDictation() {
+    if (_shouldListenContinuously) {
+      unawaited(startListening());
+    }
   }
 
   /// Stops Always-On supervision.
@@ -557,6 +600,15 @@ class JarvisService extends ChangeNotifier {
   /// Toggles speech recognition manually via the UI.
   Future<void> toggleListening() async {
     if (_phase == JarvisPhase.listening) {
+      final pending = _lastUserSpeech.trim();
+      final pendingCandidates = _lastCandidates;
+      if (pending.isNotEmpty) {
+        _lastUserSpeech = '';
+        _lastCandidates = const [];
+        await _voice.stopListening();
+        await _handleSpeechResult(pending, pendingCandidates);
+        return;
+      }
       await stopListening();
       if (_shouldListenContinuously) {
         _standDown();
@@ -573,6 +625,8 @@ class JarvisService extends ChangeNotifier {
     await _voice.stopSpeaking();
 
     if (manual) {
+      _lastUserSpeech = '';
+      _lastCandidates = const [];
       _wakeUp();
     }
 
@@ -592,7 +646,10 @@ class JarvisService extends ChangeNotifier {
       continuous: _shouldListenContinuously,
       manual: manual,
       onResult: (words, isFinal, candidates) {
-        _lastUserSpeech = words;
+        if (words.trim().isNotEmpty) {
+          _lastUserSpeech = words;
+          _lastCandidates = candidates;
+        }
         debugPrint('[JarvisService] Heard: "$words" (candidates: $candidates, isFinal: $isFinal, isAwake: $_isAwake)');
 
         // Immediate wake detection on partial speech stream
@@ -618,7 +675,7 @@ class JarvisService extends ChangeNotifier {
             _statusMessage = 'LISTENING // AUDIO RECEPTORS ACTIVE';
             notifyListeners();
           }
-        } else if (_isAwake) {
+        } else if (_isAwake && words.trim().isNotEmpty) {
           notifyListeners();
         }
 
@@ -627,29 +684,31 @@ class JarvisService extends ChangeNotifier {
         // automatically trigger command processing so the user never gets stuck waiting on Android's silence detector!
         final hasWake = _extractWakeCommand(words) != null ||
             candidates.any((c) => _extractWakeCommand(c) != null);
-        if (_isAwake || hasWake) {
+        if ((_isAwake || hasWake || !_shouldListenContinuously) &&
+            _lastUserSpeech.trim().isNotEmpty) {
           _speechSilenceTimer?.cancel();
           _speechSilenceTimer = Timer(const Duration(milliseconds: 950), () {
             final trimmed = _lastUserSpeech.trim();
             if (trimmed.isNotEmpty) {
               debugPrint('[JarvisService] Silence debounce timer fired for: "$trimmed"');
-              unawaited(_handleSpeechResult(trimmed, candidates));
+              unawaited(_handleSpeechResult(trimmed, _lastCandidates));
             }
           });
         }
 
         if (isFinal) {
           _speechSilenceTimer?.cancel();
-          final trimmed = words.trim();
+          final trimmed = words.trim().isNotEmpty
+              ? words.trim()
+              : _lastUserSpeech.trim();
+          final finalCandidates =
+              candidates.isNotEmpty ? candidates : _lastCandidates;
           if (trimmed.isNotEmpty) {
-            unawaited(_handleSpeechResult(trimmed, candidates));
-          } else {
+            unawaited(_handleSpeechResult(trimmed, finalCandidates));
+          } else if (!_shouldListenContinuously) {
+            _isAwake = false;
             _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
-            _statusMessage = _shouldListenContinuously
-                ? (_isAwake
-                    ? 'LISTENING // AUDIO RECEPTORS ACTIVE'
-                    : 'STANDBY // SAY "HEY JARVIS"')
-                : 'READY // TAP TO TALK';
+            _statusMessage = 'READY // TAP TO TALK';
             notifyListeners();
           }
         }
@@ -657,8 +716,12 @@ class JarvisService extends ChangeNotifier {
     );
 
     if (!started) {
+      _isAwake = false;
+      _awakeTimer?.cancel();
       _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
-      _statusMessage = 'MICROPHONE UNAVAILABLE';
+      _statusMessage = _voice.lastError.value != null
+          ? 'ERROR // ${_voice.lastError.value!.toUpperCase()}'
+          : 'MICROPHONE UNAVAILABLE';
       notifyListeners();
     }
     return started;
@@ -682,6 +745,7 @@ class JarvisService extends ChangeNotifier {
     _isInFollowUp = false;
 
     _lastUserSpeech = '';
+    _lastCandidates = const [];
     debugPrint('[JarvisService] _handleSpeechResult: "$trimmed" (candidates: $candidates, isAwake: $_isAwake)');
 
     // Proactive conversational confirmation check:
@@ -814,6 +878,27 @@ class JarvisService extends ChangeNotifier {
 
   /// Processes a voice command through JARVIS intelligence.
   Future<void> processCommand(String command) async {
+    _isProcessingCommand = true;
+    try {
+      await _processCommandInternal(command);
+    } catch (e, st) {
+      debugPrint('[JarvisService] processCommand error: $e\n$st');
+      const fallback = 'I encountered an issue processing that request, sir.';
+      _lastJarvisSpeech = fallback;
+      _phase = JarvisPhase.idle;
+      _statusMessage = 'ERROR // COMMAND FAILED';
+      notifyListeners();
+      await _voice.speak(fallback);
+      if (_shouldListenContinuously) {
+        _standDown();
+        unawaited(startListening());
+      }
+    } finally {
+      _isProcessingCommand = false;
+    }
+  }
+
+  Future<void> _processCommandInternal(String command) async {
     _wakeUp();
 
     final trimmed = command.trim();

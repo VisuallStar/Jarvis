@@ -24,17 +24,86 @@ class VoiceService {
   bool _ttsReady = false;
   bool _listening = false;
   Completer<void>? _speakCompleter;
+  Future<bool>? _micPermissionFuture;
 
   final ValueNotifier<bool> isSpeaking = ValueNotifier<bool>(false);
   final ValueNotifier<double> soundLevel = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> normalizedSoundLevel = ValueNotifier<double>(0.0);
+  final ValueNotifier<bool> isSpeechDetected = ValueNotifier<bool>(false);
   final ValueNotifier<bool> listeningNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<String> speechStatus = ValueNotifier<String>('');
+  final ValueNotifier<String?> lastError = ValueNotifier<String?>(null);
 
   void Function(bool isListening)? onListeningChanged;
   void Function(String status)? onSpeechStatus;
+  void Function(double level)? onSoundLevelChange;
   void Function(String words, bool isFinal, List<String> candidates)? onSpeechResult;
 
   bool get isListening => _listening;
   bool get isAvailable => _speechReady;
+
+  /// Normalizes Android `SpeechRecognizer.onRmsChanged` (typically -2..10 dB,
+  /// or negative dBFS on some OEMs) into a 0.0..1.0 visualizer amplitude.
+  static double normalizeSoundLevel(double rmsdB) {
+    if (rmsdB.isNaN || rmsdB.isInfinite) return 0.0;
+    if (rmsdB < -2.5) {
+      return ((rmsdB + 60.0) / 58.0).clamp(0.0, 1.0);
+    }
+    return ((rmsdB + 0.8) / 10.8).clamp(0.0, 1.0);
+  }
+
+  static String describeSpeechError(String rawError) {
+    switch (rawError.trim()) {
+      case '1':
+        return 'Network timeout';
+      case '2':
+        return 'Network error';
+      case '3':
+        return 'Audio recording error';
+      case '4':
+        return 'Speech server error';
+      case '5':
+        return 'Speech client error';
+      case '6':
+        return 'Speech timeout';
+      case '7':
+        return 'No speech match';
+      case '8':
+        return 'Recognizer busy';
+      case '9':
+        return 'Microphone permission denied';
+      case '10':
+        return 'Too many requests';
+      case '11':
+        return 'Server disconnected';
+      case '12':
+        return 'Language not supported';
+      case '13':
+        return 'Language unavailable';
+      case '14':
+        return 'Recognition support check failed';
+      default:
+        return rawError.isEmpty ? 'Unknown speech error' : rawError;
+    }
+  }
+
+  void _updateSoundLevel(double level) {
+    soundLevel.value = level;
+    final target = normalizeSoundLevel(level);
+    final prev = normalizedSoundLevel.value;
+    final smoothed = target >= prev
+        ? (prev * 0.25 + target * 0.75)
+        : (prev * 0.65 + target * 0.35);
+    final clamped = smoothed < 0.01 ? 0.0 : smoothed.clamp(0.0, 1.0);
+    normalizedSoundLevel.value = clamped;
+    onSoundLevelChange?.call(clamped);
+  }
+
+  void _resetSoundLevel() {
+    soundLevel.value = 0.0;
+    normalizedSoundLevel.value = 0.0;
+    onSoundLevelChange?.call(0.0);
+  }
 
   void _initNativeSpeechChannel() {
     _nativeSpeechChannel.setMethodCallHandler((call) async {
@@ -47,49 +116,101 @@ class VoiceService {
                   ?.map((e) => e.toString())
                   .toList() ??
               (text.isNotEmpty ? [text] : <String>[]);
-          if (text.isNotEmpty || candidates.isNotEmpty) {
+          debugPrint(
+            '[VoiceService] onSpeechResult: "$text" (isFinal: $isFinal, candidates: ${candidates.length})',
+          );
+          if (text.isNotEmpty && !isFinal) {
+            isSpeechDetected.value = true;
+          } else if (isFinal) {
+            isSpeechDetected.value = false;
+          }
+          if (text.isNotEmpty || candidates.isNotEmpty || isFinal) {
             onSpeechResult?.call(text, isFinal, candidates);
           }
           break;
         case 'onSpeechStatus':
           final status = call.arguments.toString();
+          debugPrint('[VoiceService] status: $status');
+          speechStatus.value = status;
           onSpeechStatus?.call(status);
           if (status == 'listening') {
+            lastError.value = null;
             _listening = true;
             listeningNotifier.value = true;
             onListeningChanged?.call(true);
+          } else if (status == 'speechDetected') {
+            isSpeechDetected.value = true;
+          } else if (status == 'endOfSpeech') {
+            isSpeechDetected.value = false;
           } else if (status == 'notListening') {
+            isSpeechDetected.value = false;
+            _resetSoundLevel();
             _listening = false;
             listeningNotifier.value = false;
             onListeningChanged?.call(false);
+          } else if (status.startsWith('error:')) {
+            final code = status.substring(6);
+            final desc = describeSpeechError(code);
+            debugPrint('[VoiceService] Speech error ($status): $desc');
+            lastError.value = desc;
+            isSpeechDetected.value = false;
+            _resetSoundLevel();
+            if (code == '9') {
+              _listening = false;
+              listeningNotifier.value = false;
+              onListeningChanged?.call(false);
+            }
           }
           break;
         case 'onSoundLevel':
           final level = (call.arguments as num?)?.toDouble() ?? 0.0;
-          soundLevel.value = level;
+          _updateSoundLevel(level);
           break;
       }
     });
   }
 
   Future<bool> _ensureMicPermission() async {
-    try {
-      final status = await Permission.microphone.request();
-      return status.isGranted;
-    } catch (_) {
-      // Gracefully allow mock/headless testing environments where permission channel is unmocked
-      return true;
-    }
+    final inFlight = _micPermissionFuture;
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      try {
+        if (await Permission.microphone.isGranted) return true;
+        final status = await Permission.microphone.request();
+        if (!status.isGranted) {
+          lastError.value = 'Microphone permission denied';
+          debugPrint('[VoiceService] Microphone permission denied ($status)');
+        }
+        return status.isGranted;
+      } catch (e) {
+        // Gracefully allow mock/headless testing environments where permission channel is unmocked
+        debugPrint('[VoiceService] Permission check fallback (test/headless): $e');
+        return true;
+      } finally {
+        _micPermissionFuture = null;
+      }
+    }();
+    _micPermissionFuture = future;
+    return future;
   }
 
   Future<bool> initSpeech() async {
+    if (!await _ensureMicPermission()) {
+      _speechReady = false;
+      return false;
+    }
     if (_speechReady) return true;
-    if (!await _ensureMicPermission()) return false;
     try {
       final available =
           await _nativeSpeechChannel.invokeMethod<bool>('isAvailable') ?? true;
       _speechReady = available;
-    } catch (_) {
+      if (!available) {
+        lastError.value = 'Speech recognition unavailable on device';
+        debugPrint('[VoiceService] Speech recognition unavailable on device');
+      }
+    } catch (e) {
+      debugPrint('[VoiceService] initSpeech channel fallback: $e');
       _speechReady = true;
     }
     return _speechReady;
@@ -206,17 +327,34 @@ class VoiceService {
       // Already running continuous listening loop
       return true;
     }
+    if (manual) {
+      lastError.value = null;
+    }
     try {
-      await _nativeSpeechChannel.invokeMethod('startListening', {
-        'continuous': continuous,
-        'manual': manual,
-      });
+      final started = await _nativeSpeechChannel.invokeMethod<bool>(
+            'startListening',
+            {
+              'continuous': continuous,
+              'manual': manual,
+            },
+          ) ??
+          true;
+      if (!started) {
+        debugPrint('[VoiceService] Native startListening returned false');
+        lastError.value ??= 'Microphone or speech service unavailable';
+        _speechReady = false;
+        _listening = false;
+        listeningNotifier.value = false;
+        onListeningChanged?.call(false);
+        return false;
+      }
       _listening = true;
       listeningNotifier.value = true;
       onListeningChanged?.call(true);
       return true;
     } catch (e) {
       debugPrint('[VoiceService] startListening error: $e');
+      lastError.value = 'Speech start error: $e';
       _listening = false;
       listeningNotifier.value = false;
       onListeningChanged?.call(false);
@@ -237,11 +375,15 @@ class VoiceService {
   /// Stops speech recognition immediately.
   Future<void> stopListening() async {
     _listening = false;
+    isSpeechDetected.value = false;
+    _resetSoundLevel();
     listeningNotifier.value = false;
     onListeningChanged?.call(false);
     try {
       await _nativeSpeechChannel.invokeMethod('stopListening');
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[VoiceService] stopListening error: $e');
+    }
   }
 
   /// Sanitizes text so speech synthesizers pronounce acronyms like Jarvis naturally

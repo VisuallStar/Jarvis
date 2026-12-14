@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -6,6 +7,7 @@ import 'package:private_agent/app.dart';
 import 'package:private_agent/models/skill.dart';
 import 'package:private_agent/models/task_step.dart';
 import 'package:private_agent/screens/settings/settings_screen.dart';
+import 'package:private_agent/services/jarvis_service.dart';
 import 'package:private_agent/services/jarvis_tools_service.dart';
 import 'package:private_agent/services/settings_service.dart';
 import 'package:private_agent/services/voice_service.dart';
@@ -213,6 +215,99 @@ void main() {
       expect(voice.sanitizeForSpeech('I am J.A.R.V.I.S., sir.'), 'I am Jarvis, sir.');
       expect(voice.sanitizeForSpeech('Hello J.A.R.V.I.S'), 'Hello Jarvis');
       expect(voice.sanitizeForSpeech('Welcome to JARVIS mode'), 'Welcome to Jarvis mode');
+    });
+
+    test('VoiceService normalizes Android SpeechRecognizer dB levels and errors', () {
+      expect(VoiceService.normalizeSoundLevel(-2.0), 0.0);
+      expect(VoiceService.normalizeSoundLevel(10.0), 1.0);
+      expect(VoiceService.normalizeSoundLevel(4.6), closeTo(0.5, 0.05));
+      expect(VoiceService.normalizeSoundLevel(-60.0), 0.0);
+      expect(VoiceService.normalizeSoundLevel(-2.0), lessThan(VoiceService.normalizeSoundLevel(5.0)));
+
+      expect(VoiceService.describeSpeechError('9'), 'Microphone permission denied');
+      expect(VoiceService.describeSpeechError('7'), 'No speech match');
+    });
+
+    test('VoiceService drives sound level callbacks and exits listening on error/notListening', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('com.privateagent/speech');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var nativeStartCount = 0;
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return true;
+        if (call.method == 'startListening') {
+          nativeStartCount++;
+          return true;
+        }
+        if (call.method == 'stopListening') return true;
+        return null;
+      });
+
+      final voice = VoiceService.instance;
+      final levels = <double>[];
+      voice.onSoundLevelChange = levels.add;
+
+      final started = await voice.startListening(
+        continuous: true,
+        manual: true,
+        onResult: (_, __, ___) {},
+      );
+      expect(started, isTrue);
+      expect(nativeStartCount, 1);
+      expect(voice.isListening, isTrue);
+
+      Future<void> emitNative(String method, dynamic args) async {
+        final data = const StandardMethodCodec().encodeMethodCall(MethodCall(method, args));
+        await messenger.handlePlatformMessage('com.privateagent/speech', data, (_) {});
+      }
+
+      await emitNative('onSpeechStatus', 'speechDetected');
+      expect(voice.isSpeechDetected.value, isTrue);
+
+      await emitNative('onSoundLevel', 8.0);
+      expect(voice.normalizedSoundLevel.value, greaterThan(0.5));
+      expect(levels.last, greaterThan(0.5));
+
+      await emitNative('onSpeechStatus', 'error:9');
+      expect(voice.lastError.value, 'Microphone permission denied');
+      expect(voice.isListening, isFalse);
+      expect(voice.normalizedSoundLevel.value, 0.0);
+
+      voice.onSoundLevelChange = null;
+      await voice.stopListening();
+      voice.lastError.value = null;
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    test('JarvisService finalizes speech and does not remain stuck in LISTENING', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      await SettingsService.instance.init();
+      await SettingsService.instance.setJarvisAlwaysOn(false);
+
+      const channel = MethodChannel('com.privateagent/speech');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return true;
+        if (call.method == 'startListening') return true;
+        if (call.method == 'stopListening') return true;
+        return null;
+      });
+
+      final jarvis = JarvisService.instance;
+      final started = await jarvis.startListening(manual: true);
+      expect(started, isTrue);
+      expect(jarvis.phase, JarvisPhase.listening);
+
+      final data = const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('onSpeechResult', {'text': '', 'isFinal': true, 'candidates': <String>[]}),
+      );
+      await messenger.handlePlatformMessage('com.privateagent/speech', data, (_) {});
+
+      expect(jarvis.phase, JarvisPhase.idle);
+      await jarvis.stopListening();
+      messenger.setMockMethodCallHandler(channel, null);
     });
   });
 }

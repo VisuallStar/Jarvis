@@ -31,10 +31,6 @@ Future<void> main() async {
   await CalendarReminderService.instance.init();
   await TodoService.instance.init();
 
-  if (settings.jarvisAlwaysOn) {
-    JarvisService.instance.ensureAlwaysOnRunning();
-  }
-
   _wireTelegram(executor, settings);
   _wireOverlayCommands(executor);
 

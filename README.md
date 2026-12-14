@@ -463,6 +463,8 @@ The compiled APK will be output to:
 build/app/outputs/flutter-apk/app-release.apk
 ```
 
+The **Build Android APK** GitHub Actions workflow builds this APK on pushes to any branch and on pull requests to `master`; it can also be started manually. Download it from the workflow run's **Artifacts** section. This project currently signs release builds with the Android debug key, so the artifact is suitable for testing/sideloading but not Play Store publishing.
+
 ### 5. Install via ADB
 ```bash
 adb install -r build/app/outputs/flutter-apk/app-release.apk

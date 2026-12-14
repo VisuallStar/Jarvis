@@ -41,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _serviceEnabled = false;
   bool _overlayActive = false;
   bool _listening = false;
+  bool _dictating = false;
   AppMode _mode = AppMode.agent;
 
   /// True while either an agent task or a chat reply is in flight.
@@ -78,8 +79,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _onVoiceListeningChanged() {
-    if (mounted && _listening != _voice.listeningNotifier.value) {
-      setState(() => _listening = _voice.listeningNotifier.value);
+    if (!_voice.listeningNotifier.value && _dictating) {
+      if (mounted) {
+        setState(() {
+          _dictating = false;
+          _listening = false;
+        });
+      } else {
+        _dictating = false;
+        _listening = false;
+      }
+      JarvisService.instance.resumeAfterExternalDictation();
     }
   }
 
@@ -100,7 +110,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshStates();
+    if (state == AppLifecycleState.resumed) {
+      _refreshStates();
+      if (SettingsService.instance.jarvisAlwaysOn && !_dictating) {
+        JarvisService.instance.ensureAlwaysOnRunning();
+      }
+    }
   }
 
   Future<void> _refreshStates() async {
@@ -149,31 +164,54 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleListening() async {
-    if (_listening) {
+    if (_dictating) {
       await _voice.stopListening();
-      setState(() => _listening = false);
+      if (mounted) {
+        setState(() {
+          _dictating = false;
+          _listening = false;
+        });
+      }
+      JarvisService.instance.resumeAfterExternalDictation();
       return;
     }
     final started = await _voice.startListening(
       continuous: false,
+      manual: true,
       onResult: (words, isFinal, candidates) {
         if (!mounted) return;
         setState(() {
-          _inputController.text = words;
-          if (isFinal) _listening = false;
+          if (words.trim().isNotEmpty) {
+            _inputController.text = words;
+          }
+          if (isFinal) {
+            _dictating = false;
+            _listening = false;
+          }
         });
+        if (isFinal) {
+          JarvisService.instance.resumeAfterExternalDictation();
+        }
       },
     );
     if (!started && mounted) {
+      final err = _voice.lastError.value;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Speech recognition unavailable — check microphone permission.',
+            err != null
+                ? 'Speech recognition unavailable ($err).'
+                : 'Speech recognition unavailable — check microphone permission.',
           ),
         ),
       );
     }
-    setState(() => _listening = started);
+    if (mounted) {
+      setState(() {
+        _dictating = started;
+        _listening = started;
+      });
+    }
   }
 
   Future<void> _toggleOverlay() async {

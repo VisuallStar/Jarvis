@@ -8,6 +8,7 @@ import '../services/jarvis_service.dart';
 import '../services/macro_recorder_service.dart';
 import '../services/proactive_agent_service.dart';
 import '../services/settings_service.dart';
+import '../services/voice_service.dart';
 import 'air_gestures_hud_widget.dart';
 import 'brain_dump_dialog.dart';
 
@@ -52,6 +53,7 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
   Offset _dragOffset = Offset.zero;
   Offset _panStartPosition = Offset.zero;
   bool _hasPanned = false;
+  bool _tapConsumed = false;
   Offset? _tapPosition;
   DateTime _lastTapTime = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -133,6 +135,7 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
     final now = DateTime.now();
     if (now.difference(_lastTapTime).inMilliseconds < 350) return;
     _lastTapTime = now;
+    _tapConsumed = true;
     HapticFeedback.lightImpact();
     setState(() {
       _tapPosition = localPosition;
@@ -298,12 +301,16 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
 
                           return GestureDetector(
                             behavior: HitTestBehavior.opaque,
+                            onTapDown: (_) {
+                              _tapConsumed = false;
+                            },
                             onTapUp: (details) {
                               _handleMidScreenTap(details.localPosition);
                             },
                             onPanStart: (details) {
                               _panStartPosition = details.localPosition;
                               _hasPanned = false;
+                              _tapConsumed = false;
                             },
                             onPanUpdate: (details) {
                               final dist =
@@ -323,7 +330,7 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                               }
                             },
                             onPanEnd: (details) {
-                              if (!_hasPanned) {
+                              if (!_hasPanned && !_tapConsumed) {
                                 _handleMidScreenTap(_panStartPosition);
                               }
                             },
@@ -342,6 +349,8 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                                 _sparkController,
                                 _colorController,
                                 _rippleController,
+                                VoiceService.instance.normalizedSoundLevel,
+                                VoiceService.instance.isSpeechDetected,
                               ]),
                               builder: (context, _) {
                                 return CustomPaint(
@@ -746,6 +755,8 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
     final isListening = phase == JarvisPhase.listening;
     final isThinking = phase == JarvisPhase.thinking;
     final soundLevel = _jarvis.soundLevel;
+    final normalizedSound = VoiceService.instance.normalizedSoundLevel.value;
+    final isSpeechDetected = VoiceService.instance.isSpeechDetected.value;
 
     final t = _pacingController.value * 2 * math.pi;
     final goldFactor = _colorController.value;
@@ -798,10 +809,13 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
       scale = 1.0;
     }
 
-    // Voice amplitude scale pulse
-    final normalizedSound = (soundLevel.abs().clamp(0.0, 10.0)) / 10.0;
+    // Voice amplitude scale pulse (reacts when JARVIS speaks or user speaks while listening)
     if (isSpeaking) {
       scale += normalizedSound * 0.08;
+    } else if (isListening) {
+      final activeLevel =
+          isSpeechDetected ? math.max(normalizedSound, 0.25) : normalizedSound;
+      scale += activeLevel * 0.045;
     }
 
     final entityCenterX = (arenaWidth / 2) + _dragOffset.dx + pacingX;
@@ -845,6 +859,8 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                       color: themeColor,
                       wave: _waveController.value,
                       soundLevel: soundLevel,
+                      normalizedSoundOverride: normalizedSound,
+                      isSpeechDetected: isSpeechDetected,
                       isSpeaking: isSpeaking,
                       isListening: isListening,
                     ),
@@ -899,6 +915,8 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                       color: themeColor,
                       wave: _waveController.value,
                       soundLevel: soundLevel,
+                      normalizedSoundOverride: normalizedSound,
+                      isSpeechDetected: isSpeechDetected,
                       isSpeaking: isSpeaking,
                       isListening: isListening,
                       goldFactor: goldFactor,
@@ -1162,9 +1180,12 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
     );
   }
 
-  /// Subtle status pill (ONLY appears when actively listening, computing, or executing tasks)
+  /// Subtle status pill (ONLY appears when actively listening, computing, executing, or on mic error)
   Widget _buildDynamicStatusPill() {
-    if (_jarvis.phase == JarvisPhase.idle ||
+    final isErrorStatus = _jarvis.phase == JarvisPhase.idle &&
+        (_jarvis.statusMessage.startsWith('ERROR') ||
+            _jarvis.statusMessage.contains('UNAVAILABLE'));
+    if ((_jarvis.phase == JarvisPhase.idle && !isErrorStatus) ||
         _jarvis.phase == JarvisPhase.speaking) {
       return const SizedBox(height: 14);
     }
@@ -1173,25 +1194,31 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
     String label;
     IconData icon;
 
-    switch (_jarvis.phase) {
-      case JarvisPhase.listening:
-        color = const Color(0xFF00E5FF);
-        label = 'LISTENING';
-        icon = Icons.graphic_eq_rounded;
-        break;
-      case JarvisPhase.thinking:
-        color = const Color(0xFFFFD700);
-        label = 'COMPUTING';
-        icon = Icons.psychology_outlined;
-        break;
-      case JarvisPhase.executing:
-        color = const Color(0xFFFF9100);
-        final step = _jarvis.currentStep;
-        label = step > 0 ? 'AUTOMATION STEP #$step' : 'TASK IN PROGRESS';
-        icon = Icons.bolt_rounded;
-        break;
-      default:
-        return const SizedBox(height: 14);
+    if (isErrorStatus) {
+      color = const Color(0xFFFF5252);
+      label = _jarvis.statusMessage;
+      icon = Icons.mic_off_rounded;
+    } else {
+      switch (_jarvis.phase) {
+        case JarvisPhase.listening:
+          color = const Color(0xFF00E5FF);
+          label = 'LISTENING';
+          icon = Icons.graphic_eq_rounded;
+          break;
+        case JarvisPhase.thinking:
+          color = const Color(0xFFFFD700);
+          label = 'COMPUTING';
+          icon = Icons.psychology_outlined;
+          break;
+        case JarvisPhase.executing:
+          color = const Color(0xFFFF9100);
+          final step = _jarvis.currentStep;
+          label = step > 0 ? 'AUTOMATION STEP #$step' : 'TASK IN PROGRESS';
+          icon = Icons.bolt_rounded;
+          break;
+        default:
+          return const SizedBox(height: 14);
+      }
     }
 
     final isExecuting = _jarvis.phase == JarvisPhase.executing;
@@ -1486,6 +1513,8 @@ class JarvisCircularVocalSpectrumPainter extends CustomPainter {
   final Color color;
   final double wave;
   final double soundLevel;
+  final double? normalizedSoundOverride;
+  final bool isSpeechDetected;
   final bool isSpeaking;
   final bool isListening;
 
@@ -1493,6 +1522,8 @@ class JarvisCircularVocalSpectrumPainter extends CustomPainter {
     required this.color,
     required this.wave,
     required this.soundLevel,
+    this.normalizedSoundOverride,
+    this.isSpeechDetected = false,
     required this.isSpeaking,
     required this.isListening,
   });
@@ -1503,23 +1534,44 @@ class JarvisCircularVocalSpectrumPainter extends CustomPainter {
     final cy = size.height / 2;
     final baseRadius = size.width * 0.475;
 
-    final normalizedSound = (soundLevel.abs().clamp(0.0, 10.0)) / 10.0;
+    final normalizedSound =
+        normalizedSoundOverride ?? VoiceService.normalizeSoundLevel(soundLevel);
+    final speechFloor = (isListening && isSpeechDetected)
+        ? (0.35 + 0.30 * math.sin(wave * math.pi))
+        : 0.0;
+    final effectiveListeningLevel = math.max(normalizedSound, speechFloor);
     final voiceAmp = isSpeaking
         ? (0.35 + 0.65 * math.sin(wave * math.pi)) *
             (0.6 + normalizedSound * 0.9)
-        : (isListening ? (0.2 + normalizedSound * 0.7) : 0.08);
+        : (isListening
+            ? (0.18 + effectiveListeningLevel * 1.15)
+            : 0.08);
+
+    // Reactive circular outline perimeter ring
+    if (isSpeaking || isListening) {
+      final ringLevel = isSpeaking ? voiceAmp : effectiveListeningLevel;
+      final outlinePaint = Paint()
+        ..color = color.withValues(alpha: (0.22 + ringLevel * 0.55).clamp(0.15, 0.85))
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1 + ringLevel * 1.8;
+      canvas.drawCircle(
+        Offset(cx, cy),
+        baseRadius + 1.5 + (ringLevel * 3.0),
+        outlinePaint,
+      );
+    }
 
     const numSpikes = 42;
     final spikePaint = Paint()
-      ..strokeWidth = 1.6
+      ..strokeWidth = isListening && effectiveListeningLevel > 0.15 ? 2.0 : 1.6
       ..strokeCap = StrokeCap.round;
 
     for (int i = 0; i < numSpikes; i++) {
       final angle = (i / numSpikes) * 2 * math.pi;
       final harmonic =
           math.sin((i * 3.7) + (wave * 2 * math.pi)) * 0.5 + 0.5;
-      final spikeLen =
-          (harmonic * 16.0 * voiceAmp) + (isSpeaking ? 3.5 : 1.5);
+      final spikeLen = (harmonic * 20.0 * voiceAmp) +
+          (isSpeaking ? 3.5 : (isListening ? 2.5 : 1.5));
 
       final r1 = baseRadius + 1.5;
       final r2 = baseRadius + 1.5 + spikeLen;
@@ -1527,16 +1579,16 @@ class JarvisCircularVocalSpectrumPainter extends CustomPainter {
       final p1 = Offset(cx + r1 * math.cos(angle), cy + r1 * math.sin(angle));
       final p2 = Offset(cx + r2 * math.cos(angle), cy + r2 * math.sin(angle));
 
-      final alpha = (0.25 + (harmonic * 0.75) * voiceAmp).clamp(0.1, 1.0);
+      final alpha = (0.25 + (harmonic * 0.75) * voiceAmp).clamp(0.12, 1.0);
       spikePaint.color =
           (i % 3 == 0 ? Colors.white : color).withValues(alpha: alpha);
 
       canvas.drawLine(p1, p2, spikePaint);
 
       // Outer node dot on prominent spikes
-      if (harmonic > 0.7 && voiceAmp > 0.3) {
+      if (harmonic > 0.7 && voiceAmp > 0.28) {
         canvas.drawCircle(
-            p2, 1.3, Paint()..color = Colors.white.withValues(alpha: alpha));
+            p2, 1.4, Paint()..color = Colors.white.withValues(alpha: alpha));
       }
     }
   }
@@ -1650,6 +1702,8 @@ class JarvisCoreAcousticWavePainter extends CustomPainter {
   final Color color;
   final double wave;
   final double soundLevel;
+  final double? normalizedSoundOverride;
+  final bool isSpeechDetected;
   final bool isSpeaking;
   final bool isListening;
   final double goldFactor;
@@ -1658,6 +1712,8 @@ class JarvisCoreAcousticWavePainter extends CustomPainter {
     required this.color,
     required this.wave,
     required this.soundLevel,
+    this.normalizedSoundOverride,
+    this.isSpeechDetected = false,
     required this.isSpeaking,
     required this.isListening,
     required this.goldFactor,
@@ -1669,11 +1725,16 @@ class JarvisCoreAcousticWavePainter extends CustomPainter {
     final cy = size.height / 2;
     final maxR = size.width * 0.48;
 
-    final normalizedSound = (soundLevel.abs().clamp(0.0, 10.0)) / 10.0;
+    final normalizedSound =
+        normalizedSoundOverride ?? VoiceService.normalizeSoundLevel(soundLevel);
+    final speechFloor = (isListening && isSpeechDetected)
+        ? (0.30 + 0.25 * math.sin(wave * math.pi))
+        : 0.0;
+    final effectiveListeningLevel = math.max(normalizedSound, speechFloor);
     final voiceAmp = isSpeaking
         ? (0.40 + 0.60 * math.sin(wave * math.pi)) *
             (0.7 + normalizedSound * 0.8)
-        : (isListening ? (normalizedSound * 0.75) : 0.0);
+        : (isListening ? (0.15 + effectiveListeningLevel * 0.85) : 0.0);
 
     // 1. Central Pulsar Singularity Core (white-hot radiant nucleus)
     final coreR = (size.width * 0.08) * (1.0 + (voiceAmp * 0.5));
