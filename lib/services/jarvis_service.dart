@@ -93,10 +93,10 @@ class JarvisService extends ChangeNotifier {
   String _lastUserSpeech = '';
   String get lastUserSpeech => _lastUserSpeech;
 
-  String _lastJarvisSpeech = 'At your service, sir. Say "Hey Jarvis" anytime.';
+  String _lastJarvisSpeech = 'At your service, sir. Tap to speak anytime.';
   String get lastJarvisSpeech => _lastJarvisSpeech;
 
-  String _statusMessage = 'STANDBY // SAY "HEY JARVIS"';
+  String _statusMessage = 'READY // TAP TO TALK';
   String get statusMessage => _statusMessage;
 
   String? _currentTaskGoal;
@@ -128,7 +128,7 @@ class JarvisService extends ChangeNotifier {
   final List<Map<String, String>> _dialogHistory = [];
 
   bool get isAlwaysOn => SettingsService.instance.jarvisAlwaysOn;
-  bool get _shouldListenContinuously => isAlwaysOn || _isInJarvisMode;
+  bool get _shouldListenContinuously => isAlwaysOn;
   ProactiveSuggestion? get pendingProactiveSuggestion => _pendingProactiveSuggestion;
   bool get isAwaitingProactiveConfirmation => _pendingProactiveSuggestion != null;
 
@@ -307,8 +307,12 @@ class JarvisService extends ChangeNotifier {
 
   /// Engages immediate hands-free follow-up continuous listening after speaking.
   /// Allows the user to ask follow-up questions or give consecutive commands
-  /// without repeating the wake word.
+  /// without repeating the wake word when Always-On is enabled.
   Future<void> _startFollowUpListening() async {
+    if (!_shouldListenContinuously) {
+      _standDown();
+      return;
+    }
     _followUpSilenceTimer?.cancel();
     _speechSilenceTimer?.cancel();
 
@@ -451,11 +455,11 @@ class JarvisService extends ChangeNotifier {
   void onEnterJarvisMode() {
     _isInJarvisMode = true;
     _standDown();
-    startListening();
+    if (isAlwaysOn) {
+      startListening();
+    }
     // Arm mid-air proximity sensor for zero-touch gestures while in JARVIS mode
     unawaited(AirGestureService.instance.start());
-    _statusMessage = 'STANDBY // SAY "HEY JARVIS"';
-    notifyListeners();
   }
 
   /// Called when user leaves JARVIS mode to prevent background audio captures.
@@ -465,7 +469,7 @@ class JarvisService extends ChangeNotifier {
     // Always-On mode listens continuously across the app like Google Assistant
     if (!isAlwaysOn) {
       _standDown();
-      if (_phase == JarvisPhase.listening) {
+      if (_phase == JarvisPhase.listening || _voice.isListening) {
         stopListening();
       }
     }
@@ -507,7 +511,9 @@ class JarvisService extends ChangeNotifier {
     _hasGreetedThisSession = true;
 
     onEnterJarvisMode();
-    _wakeUp();
+    if (isAlwaysOn) {
+      _wakeUp();
+    }
     _phase = JarvisPhase.thinking;
     _statusMessage = 'SYNTHESIZING EXECUTIVE BRIEFING';
     notifyListeners();
@@ -535,7 +541,8 @@ class JarvisService extends ChangeNotifier {
 
     await _voice.speak(suggestion.spokenPrompt);
 
-    if (SettingsService.instance.proactiveVoiceConfirmationEnabled) {
+    if (SettingsService.instance.proactiveVoiceConfirmationEnabled &&
+        _shouldListenContinuously) {
       _wakeUp();
       _phase = JarvisPhase.listening;
       _statusMessage = 'AWAITING RESPONSE // SAY "YES" OR "NO"';

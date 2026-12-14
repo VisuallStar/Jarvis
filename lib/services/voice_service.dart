@@ -314,11 +314,11 @@ class VoiceService {
     await initTts(voiceProfile: profile);
   }
 
-  /// Starts native continuous speech recognition.
+  /// Starts native speech recognition (single-shot unless [continuous] is true).
   /// [onResult] receives primary recognized words, isFinal, and N-best candidates.
   Future<bool> startListening({
     required void Function(String words, bool isFinal, List<String> candidates) onResult,
-    bool continuous = true,
+    bool continuous = false,
     bool manual = false,
   }) async {
     if (!await initSpeech()) return false;

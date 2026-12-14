@@ -820,7 +820,7 @@ class MainActivity : FlutterActivity() {
         sChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "startListening" -> {
-                    val continuous = call.argument<Boolean>("continuous") ?: true
+                    val continuous = call.argument<Boolean>("continuous") ?: false
                     val manual = call.argument<Boolean>("manual") ?: false
                     result.success(startNativeListening(continuous, manual))
                 }

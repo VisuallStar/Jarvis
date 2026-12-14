@@ -185,12 +185,14 @@ void main() {
       final settings = SettingsService.instance;
       await settings.init();
 
-      expect(settings.jarvisAlwaysOn, isTrue);
+      expect(settings.jarvisAlwaysOn, isFalse);
       expect(settings.jarvisVoice, 'paul');
       expect(settings.jarvisNeuralVoice, 'en-GB-RyanNeural');
       expect(settings.useNeuralVoice, isTrue);
       expect(settings.jarvisWorkflowsEnabled, isTrue);
 
+      await settings.setJarvisAlwaysOn(true);
+      expect(settings.jarvisAlwaysOn, isTrue);
       await settings.setJarvisAlwaysOn(false);
       await settings.setJarvisVoice('friday');
       await settings.setJarvisNeuralVoice('en-US-GuyNeural');
@@ -307,6 +309,45 @@ void main() {
 
       expect(jarvis.phase, JarvisPhase.idle);
       await jarvis.stopListening();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    test('JarvisService keeps mic off unless user enables Always-On', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      await SettingsService.instance.init();
+
+      const channel = MethodChannel('com.privateagent/speech');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final startCalls = <Map<dynamic, dynamic>>[];
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return true;
+        if (call.method == 'startListening') {
+          startCalls.add(Map<dynamic, dynamic>.from(call.arguments as Map));
+          return true;
+        }
+        if (call.method == 'stopListening') return true;
+        return null;
+      });
+
+      final jarvis = JarvisService.instance;
+      expect(SettingsService.instance.jarvisAlwaysOn, isFalse);
+
+      jarvis.onEnterJarvisMode();
+      await Future<void>.delayed(Duration.zero);
+      expect(startCalls, isEmpty);
+      expect(jarvis.phase, JarvisPhase.idle);
+
+      await SettingsService.instance.setJarvisAlwaysOn(true);
+      jarvis.ensureAlwaysOnRunning();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(startCalls, isNotEmpty);
+      expect(startCalls.last['continuous'], isTrue);
+
+      await SettingsService.instance.setJarvisAlwaysOn(false);
+      jarvis.stopAlwaysOn();
+      jarvis.onExitJarvisMode();
       messenger.setMockMethodCallHandler(channel, null);
     });
   });
