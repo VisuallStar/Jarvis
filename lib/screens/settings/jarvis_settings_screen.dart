@@ -15,7 +15,6 @@ import '../../services/sentry_service.dart';
 import '../../services/code_black_service.dart';
 import '../../services/floating_copilot_service.dart';
 import '../../services/settings_service.dart';
-import '../../services/smart_home_service.dart';
 import '../../services/system_diagnostics_service.dart';
 import '../../services/vision_perception_service.dart';
 import '../../services/voice_service.dart';
@@ -134,9 +133,6 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
           const SizedBox(height: 20),
           _sectionTitle('🪄 Autonomous "Macro Recorder" (Hermes Skills)'),
           _macroRecorderCard(theme),
-          const SizedBox(height: 20),
-          _sectionTitle('🏠 Smart Home & IoT Automation (Home Assistant)'),
-          _smartHomeCard(theme),
           const SizedBox(height: 20),
           _sectionTitle('🗺️ Proactive Commute & Real-Time Traffic Warnings'),
           _commuteCard(theme),
@@ -1678,156 +1674,6 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
             },
           ),
         ],
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // 3d. Smart Home & IoT Automation Card
-  // ---------------------------------------------------------------------------
-  Widget _smartHomeCard(ThemeData theme) {
-    final smartHome = SmartHomeService.instance;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'Smart Home & IoT Controls',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-              ),
-              subtitle: const Text(
-                'Local network REST/webhook controls for Home Assistant (lights, switches, scenes) with voice triggers & Night/Cinema protocol integration',
-                style: TextStyle(fontSize: 12),
-              ),
-              value: _settings.smartHomeEnabled,
-              onChanged: (val) async {
-                await _settings.setSmartHomeEnabled(val);
-                setState(() {});
-              },
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              initialValue: _settings.homeAssistantUrl,
-              decoration: const InputDecoration(
-                labelText: 'Home Assistant Base URL',
-                hintText: 'http://homeassistant.local:8123',
-                prefixIcon: Icon(Icons.link, size: 18),
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              style: const TextStyle(fontSize: 13),
-              onChanged: (val) async {
-                await _settings.setHomeAssistantUrl(val);
-              },
-            ),
-            const SizedBox(height: 10),
-            TextFormField(
-              initialValue: _settings.homeAssistantToken,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Long-Lived Access Token (Bearer)',
-                hintText: 'eyJhbGciOi...',
-                prefixIcon: Icon(Icons.key_outlined, size: 18),
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              style: const TextStyle(fontSize: 13),
-              onChanged: (val) async {
-                await _settings.setHomeAssistantToken(val);
-              },
-            ),
-            const SizedBox(height: 10),
-            TextFormField(
-              initialValue: _settings.smartHomeDefaultEntity,
-              decoration: const InputDecoration(
-                labelText: 'Default Target Entity ID',
-                hintText: 'light.living_room',
-                prefixIcon: Icon(Icons.lightbulb_outline, size: 18),
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              style: const TextStyle(fontSize: 13),
-              onChanged: (val) async {
-                await _settings.setSmartHomeDefaultEntity(val);
-              },
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: smartHome.isConnecting
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.network_check, size: 16),
-                    label: const Text('Test Connection', style: TextStyle(fontSize: 12)),
-                    onPressed: smartHome.isConnecting
-                        ? null
-                        : () async {
-                            final res = await smartHome.checkConnection();
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(res.message),
-                                  duration: const Duration(seconds: 3),
-                                  behavior: SnackBarBehavior.floating,
-                                ),
-                              );
-                              setState(() {});
-                            }
-                          },
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.tonal(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  onPressed: () async {
-                    await smartHome.turnOn();
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Dispatched Light ON signal'),
-                          duration: Duration(seconds: 2),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Turn ON', style: TextStyle(fontSize: 12)),
-                ),
-                const SizedBox(width: 6),
-                FilledButton.tonal(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  onPressed: () async {
-                    await smartHome.turnOff();
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Dispatched Light OFF signal'),
-                          duration: Duration(seconds: 2),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Turn OFF', style: TextStyle(fontSize: 12)),
-                ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }

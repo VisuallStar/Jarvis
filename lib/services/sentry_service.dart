@@ -50,6 +50,10 @@ class SentryService extends ChangeNotifier {
       if (success) {
         final msg = PersonalityService.instance.getSentryAck(arm: true);
         await VoiceService.instance.speak(msg);
+      } else {
+        await VoiceService.instance.speak(
+          'Unable to arm Sentry Protocol, sir. Motion sensors are unavailable.',
+        );
       }
       return success;
     } catch (e) {
@@ -90,7 +94,9 @@ class SentryService extends ChangeNotifier {
     _lastBreachTime = DateTime.now();
     notifyListeners();
 
-    HapticFeedback.heavyImpact();
+    try {
+      HapticFeedback.heavyImpact();
+    } catch (_) {}
 
     // 1. Imposing vocal deterrence
     const alertSpeech = 'Security violation detected. Spatial coordinates and facial telemetry logged and dispatched.';

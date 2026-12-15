@@ -322,40 +322,8 @@ class SettingsService extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------
-  // Advanced Features: Smart Home, Commute, Jarvis Eye, Macro Recorder
+  // Advanced Features: Commute, Jarvis Eye, Macro Recorder
   // ------------------------------------------------------------------
-
-  /// Smart Home / Home Assistant URL (e.g. http://192.168.1.100:8123)
-  String get homeAssistantUrl =>
-      _prefs?.getString('smart_home_ha_url') ?? 'http://homeassistant.local:8123';
-  Future<void> setHomeAssistantUrl(String value) async {
-    await _prefs?.setString('smart_home_ha_url', value.trim());
-    notifyListeners();
-  }
-
-  /// Home Assistant Long-Lived Access Token
-  String get homeAssistantToken =>
-      _prefs?.getString('smart_home_ha_token') ?? '';
-  Future<void> setHomeAssistantToken(String value) async {
-    await _prefs?.setString('smart_home_ha_token', value.trim());
-    notifyListeners();
-  }
-
-  /// Whether Smart Home integration is enabled
-  bool get smartHomeEnabled =>
-      _prefs?.getBool('smart_home_enabled') ?? true;
-  Future<void> setSmartHomeEnabled(bool value) async {
-    await _prefs?.setBool('smart_home_enabled', value);
-    notifyListeners();
-  }
-
-  /// Default Smart Home entity ID (e.g. light.living_room)
-  String get smartHomeDefaultEntity =>
-      _prefs?.getString('smart_home_default_entity') ?? 'light.living_room';
-  Future<void> setSmartHomeDefaultEntity(String value) async {
-    await _prefs?.setString('smart_home_default_entity', value.trim());
-    notifyListeners();
-  }
 
   /// Commute: Home address / origin
   String get commuteHomeAddress =>

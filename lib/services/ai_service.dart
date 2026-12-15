@@ -41,7 +41,6 @@ enum JarvisIntentType {
   message,
   vision,
   multistep,
-  smartHome,
   commute,
   macro,
   airGestures,
@@ -101,23 +100,6 @@ class JarvisIntent {
       );
     }
 
-    // 0c. Smart Home & IoT Automation check
-    if (lower.contains('smart light') ||
-        lower.contains('smart home') ||
-        lower.contains('living room light') ||
-        lower.contains('turn on the light') ||
-        lower.contains('turn off the light') ||
-        lower.contains('dim the light') ||
-        lower.contains('turn on light') ||
-        lower.contains('turn off light') ||
-        lower.contains('desk lamp')) {
-      return JarvisIntent(
-        type: JarvisIntentType.smartHome,
-        spoken: 'Accessing smart home and IoT telemetry, sir.',
-        toolArg: command,
-      );
-    }
-
     // 0d. Proactive Commute & Traffic check
     if (lower.contains('traffic') ||
         lower.contains('commute') ||
@@ -132,10 +114,24 @@ class JarvisIntent {
     }
 
     // 0e. Sentry Protocol & Sentry Mode check (Sentry Mode == Sentry Protocol)
+    final isAirGestureRef = lower.contains('air gesture') ||
+        lower.contains('air gestures') ||
+        lower.contains('zero touch') ||
+        lower.contains('touchless') ||
+        lower.contains('hand wave gesture');
     if (lower.contains('sentry') ||
         lower.contains('centry') ||
         lower.contains('century protocol') ||
         lower.contains('century mode') ||
+        lower.contains('sensory protocol') ||
+        lower.contains('sensory mode') ||
+        (!isAirGestureRef &&
+            (lower.contains('sensory') || RegExp(r'\bsensors?\b').hasMatch(lower)) &&
+            (RegExp(r'\b(on|off|arm|disarm|start|stop|protocol|mode)\b').hasMatch(lower) ||
+                lower.contains('activat') ||
+                lower.contains('deactivat') ||
+                lower.contains('enable') ||
+                lower.contains('disable'))) ||
         lower.contains('guard my phone') ||
         lower.contains('watch my phone') ||
         lower.contains('anti theft') ||
@@ -148,7 +144,8 @@ class JarvisIntent {
           lower.contains('disable') ||
           lower.contains('stop') ||
           lower.contains('cancel') ||
-          lower.contains('stand down');
+          lower.contains('stand down') ||
+          RegExp(r'\boff\b').hasMatch(lower);
       return JarvisIntent(
         type: JarvisIntentType.workflow,
         spoken: isDisarm
@@ -925,7 +922,6 @@ AVAILABLE PROTOCOLS & TOOLS:
 - "message": Message drafting and sending for WhatsApp, SMS, and Email.
 - "vision": Jarvis Eye optical perception (inspect physical objects, documents, circuit boards, receipts, error codes).
 - "multistep": Multi-step agentic task planning ("plan my trip and book it").
-- "smart_home": Home Assistant / IoT smart devices (turn on/off/dim lights, triggers scenes).
 - "commute": Real-time traffic warnings, travel duration, departure time alerts.
 - "macro": Autonomous macro recorder for recording and replaying user interaction sequences across apps.
 - "news": Fetch live real-time breaking news headlines from verified news feeds.
@@ -953,7 +949,7 @@ Analyze the user's voice command:
 
 Respond with ONLY a single JSON object:
 {
-  "type": "routine" | "finance" | "sports" | "todo" | "notes" | "calendar" | "email" | "message" | "vision" | "multistep" | "smart_home" | "commute" | "macro" | "news" | "workflow" | "web_search" | "weather" | "battery" | "datetime" | "torch" | "air_gestures" | "charging_telemetry" | "polyglot_diplomat" | "code_black" | "floating_copilot" | "airspace_radar" | "multi_task_dump" | "optical_solver" | "network_audit" | "system" | "action" | "chat",
+  "type": "routine" | "finance" | "sports" | "todo" | "notes" | "calendar" | "email" | "message" | "vision" | "multistep" | "commute" | "macro" | "news" | "workflow" | "web_search" | "weather" | "battery" | "datetime" | "torch" | "air_gestures" | "charging_telemetry" | "polyglot_diplomat" | "code_black" | "floating_copilot" | "airspace_radar" | "multi_task_dump" | "optical_solver" | "network_audit" | "system" | "action" | "chat",
   "tool_arg": "<topic, query, city, 'on'|'off', system command, or action goal>",
   "spoken": "<Polite, articulate verbal acknowledgment in your chosen persona style to speak aloud immediately. If type is 'chat', provide the complete direct answer here>"
 }
@@ -1026,11 +1022,6 @@ Respond with ONLY a single JSON object:
             case 'multistep':
             case 'plan':
               type = JarvisIntentType.multistep;
-              break;
-            case 'smart_home':
-            case 'smarthome':
-            case 'iot':
-              type = JarvisIntentType.smartHome;
               break;
             case 'commute':
             case 'traffic':

@@ -47,7 +47,6 @@ import 'security_alert_service.dart';
 import 'sentry_service.dart';
 import 'settings_service.dart';
 import 'skill_memory_service.dart';
-import 'smart_home_service.dart';
 import 'sound_radar_service.dart';
 import 'sports_service.dart';
 import 'system_control_service.dart';
@@ -1144,30 +1143,6 @@ class JarvisService extends ChangeNotifier {
       return;
     }
 
-    // 3d. Smart Home & IoT Automation fast trigger
-    if (lower.contains('smart light') ||
-        lower.contains('smart home') ||
-        lower.contains('living room light') ||
-        lower.contains('turn on the light') ||
-        lower.contains('turn off the light') ||
-        lower.contains('dim the light') ||
-        lower.contains('turn on light') ||
-        lower.contains('turn off light') ||
-        lower.contains('desk lamp')) {
-      _phase = JarvisPhase.thinking;
-      _statusMessage = 'SMART HOME IOT // DISPATCHING';
-      notifyListeners();
-
-      final reply = await SmartHomeService.instance.handleVoiceCommand(trimmed);
-      _lastJarvisSpeech = reply;
-      _phase = JarvisPhase.speaking;
-      _statusMessage = 'SMART HOME ACTIVE';
-      notifyListeners();
-      await _voice.speak(reply);
-      await _startFollowUpListening();
-      return;
-    }
-
     // 3e. Proactive Commute & Traffic fast trigger
     if (lower.contains('how is traffic') ||
         lower.contains('commute to') ||
@@ -1229,10 +1204,24 @@ class JarvisService extends ChangeNotifier {
     }
 
     // 3e-2. Sentry Protocol & Sentry Mode (100% Equivalent Tactical Anti-Theft Watchdog)
+    final isAirGestureRef = lower.contains('air gesture') ||
+        lower.contains('air gestures') ||
+        lower.contains('zero touch') ||
+        lower.contains('touchless') ||
+        lower.contains('hand wave gesture');
     final isSentryCommand = lower.contains('sentry') ||
         lower.contains('centry') ||
         lower.contains('century protocol') ||
         lower.contains('century mode') ||
+        lower.contains('sensory protocol') ||
+        lower.contains('sensory mode') ||
+        (!isAirGestureRef &&
+            (lower.contains('sensory') || RegExp(r'\bsensors?\b').hasMatch(lower)) &&
+            (RegExp(r'\b(on|off|arm|disarm|start|stop|protocol|mode)\b').hasMatch(lower) ||
+                lower.contains('activat') ||
+                lower.contains('deactivat') ||
+                lower.contains('enable') ||
+                lower.contains('disable'))) ||
         lower.contains('guard my phone') ||
         lower.contains('watch my phone') ||
         lower.contains('anti theft') ||
@@ -1269,12 +1258,13 @@ class JarvisService extends ChangeNotifier {
           lower.contains('unarm') ||
           lower.contains('de-arm') ||
           lower.contains('de arm') ||
+          RegExp(r'\boff\b').hasMatch(lower) ||
           (SentryService.instance.isArmed &&
               !lower.contains('activat') &&
               !lower.contains('arm') &&
               !lower.contains('engage') &&
               !lower.contains('enable') &&
-              !lower.contains('turn on'));
+              !RegExp(r'\bon\b').hasMatch(lower));
 
       if (isDisarm) {
         _statusMessage = 'SENTRY PROTOCOL // DISARMING';
@@ -2355,7 +2345,7 @@ Mastering the boundless road.
       case JarvisIntentType.workflow:
         final rawArg = (intent.toolArg ?? trimmed).toLowerCase();
         // Check for Sentry Protocol / Sentry Mode within workflow intent
-        if (rawArg.contains('sentry') || rawArg.contains('watchdog')) {
+        if (rawArg.contains('sentry') || rawArg.contains('sensory') || rawArg.contains('watchdog')) {
           final isDisarm = rawArg.contains('disarm') ||
               rawArg.contains('deactivat') ||
               rawArg.contains('stop') ||
@@ -2718,19 +2708,6 @@ Mastering the boundless road.
         _statusMessage = 'OPTICAL SCAN COMPLETE';
         notifyListeners();
         await _voice.speak(analysis);
-        break;
-
-      case JarvisIntentType.smartHome:
-        _phase = JarvisPhase.thinking;
-        _statusMessage = 'SMART HOME IOT // DISPATCHING';
-        notifyListeners();
-
-        final reply = await SmartHomeService.instance.handleVoiceCommand(trimmed);
-        _lastJarvisSpeech = reply;
-        _phase = JarvisPhase.speaking;
-        _statusMessage = 'SMART HOME ACTIVE';
-        notifyListeners();
-        await _voice.speak(reply);
         break;
 
       case JarvisIntentType.commute:

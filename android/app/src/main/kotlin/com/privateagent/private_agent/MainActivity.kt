@@ -24,6 +24,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.StatFs
 import android.provider.MediaStore
@@ -41,6 +42,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -90,8 +92,13 @@ class MainActivity : FlutterActivity() {
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
     private var isSentryArmed = false
-    private var lastAccelMagnitude = 0f
+    private var hasSentryBaseline = false
+    private var lastAccelX = 0f
+    private var lastAccelY = 0f
+    private var lastAccelZ = 0f
+    private var sentryArmedAtTime = 0L
     private var sentryLastTriggerTime = 0L
+    private var sentryWakeLock: PowerManager.WakeLock? = null
 
     // Air Gestures Zero-Touch Proximity Sensor
     private var proximitySensor: Sensor? = null
@@ -158,28 +165,51 @@ class MainActivity : FlutterActivity() {
             }
         } catch (_: Exception) {}
         isSentryArmed = false
+        hasSentryBaseline = false
+        releaseSentryWakeLock()
         isAirGesturesArmed = false
         super.onDestroy()
+    }
+
+    private fun releaseSentryWakeLock() {
+        try {
+            if (sentryWakeLock?.isHeld == true) {
+                sentryWakeLock?.release()
+            }
+        } catch (_: Exception) {}
+        sentryWakeLock = null
     }
 
     private val sentrySensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             if (!isSentryArmed || event == null) return
-            val x = event.values[0]
-            val y = event.values[1]
-            val z = event.values[2]
-            val magnitude = sqrt((x * x + y * y + z * z).toDouble()).toFloat()
-            if (lastAccelMagnitude == 0f) {
-                lastAccelMagnitude = magnitude
+            val now = System.currentTimeMillis()
+            // Brief settling window so tapping/putting down the device doesn't immediately false-trigger
+            if (now - sentryArmedAtTime < 800L) return
+
+            val x = event.values.getOrNull(0) ?: 0f
+            val y = event.values.getOrNull(1) ?: 0f
+            val z = event.values.getOrNull(2) ?: 0f
+            if (!hasSentryBaseline) {
+                lastAccelX = x
+                lastAccelY = y
+                lastAccelZ = z
+                hasSentryBaseline = true
                 return
             }
-            val delta = Math.abs(magnitude - lastAccelMagnitude)
-            lastAccelMagnitude = magnitude
-            // Sensitivity threshold for pick-up / movement
-            if (delta > 2.2f) {
-                val now = System.currentTimeMillis()
+            val dx = x - lastAccelX
+            val dy = y - lastAccelY
+            val dz = z - lastAccelZ
+            val delta = sqrt((dx * dx + dy * dy + dz * dz).toDouble()).toFloat()
+            lastAccelX = x
+            lastAccelY = y
+            lastAccelZ = z
+
+            val threshold = if (event.sensor?.type == Sensor.TYPE_GYROSCOPE) 1.2f else 1.8f
+            if (delta > threshold) {
                 if (now - sentryLastTriggerTime > 6000L) { // Debounce 6 seconds
                     sentryLastTriggerTime = now
+                    android.util.Log.w("SENTRY_WATCHDOG", "Sentry motion breach! delta=$delta, sensor=${event.sensor?.name}")
                     triggerSentryAlarm(delta)
                 }
             }
@@ -203,6 +233,23 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun captureFrontCameraPhotoSilent(onCaptured: (String?, String?) -> Unit) {
+        val delivered = AtomicBoolean(false)
+        var readerRef: android.media.ImageReader? = null
+        fun deliver(b64: String?, path: String?) {
+            if (delivered.compareAndSet(false, true)) {
+                try { readerRef?.close() } catch (_: Exception) {}
+                onCaptured(b64, path)
+            }
+        }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            android.util.Log.w("SENTRY_WATCHDOG", "CAMERA permission not granted; dispatching sentry alert without snapshot.")
+            deliver(null, null)
+            return
+        }
+
+        mainHandler.postDelayed({ deliver(null, null) }, 2500L)
+
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -216,6 +263,7 @@ class MainActivity : FlutterActivity() {
                     val photoFile = File(photoDir, "sentry_intruder_${System.currentTimeMillis()}.jpg")
 
                     val reader = android.media.ImageReader.newInstance(640, 480, android.graphics.ImageFormat.JPEG, 2)
+                    readerRef = reader
                     reader.setOnImageAvailableListener({ ir ->
                         try {
                             val img = ir.acquireLatestImage()
@@ -226,11 +274,11 @@ class MainActivity : FlutterActivity() {
                                 img.close()
                                 photoFile.writeBytes(bytes)
                                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                                onCaptured(b64, photoFile.absolutePath)
+                                deliver(b64, photoFile.absolutePath)
                                 return@setOnImageAvailableListener
                             }
                         } catch (_: Exception) {}
-                        onCaptured(null, null)
+                        deliver(null, null)
                     }, mainHandler)
 
                     cm.openCamera(frontCameraId, object : CameraDevice.StateCallback() {
@@ -250,33 +298,33 @@ class MainActivity : FlutterActivity() {
                                             }, mainHandler)
                                         } catch (_: Exception) {
                                             try { camera.close() } catch (_: Exception) {}
-                                            onCaptured(null, null)
+                                            deliver(null, null)
                                         }
                                     }
                                     override fun onConfigureFailed(session: android.hardware.camera2.CameraCaptureSession) {
                                         try { camera.close() } catch (_: Exception) {}
-                                        onCaptured(null, null)
+                                        deliver(null, null)
                                     }
                                 }, mainHandler)
                             } catch (e: Exception) {
                                 try { camera.close() } catch (_: Exception) {}
-                                onCaptured(null, null)
+                                deliver(null, null)
                             }
                         }
                         override fun onDisconnected(camera: CameraDevice) {
                             try { camera.close() } catch (_: Exception) {}
-                            onCaptured(null, null)
+                            deliver(null, null)
                         }
                         override fun onError(camera: CameraDevice, error: Int) {
                             try { camera.close() } catch (_: Exception) {}
-                            onCaptured(null, null)
+                            deliver(null, null)
                         }
                     }, mainHandler)
                     return
                 }
             }
         } catch (_: Exception) {}
-        onCaptured(null, null)
+        deliver(null, null)
     }
 
     // -----------------------------------------------------------------
@@ -1401,22 +1449,53 @@ class MainActivity : FlutterActivity() {
                     "startSentryMode" -> {
                         try {
                             if (sensorManager == null) {
-                                sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-                                accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                                sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
                             }
-                            isSentryArmed = true
-                            lastAccelMagnitude = 0f
-                            sentryLastTriggerTime = 0L
-                            sensorManager?.registerListener(sentrySensorListener, accelerometer, SensorManager.SENSOR_DELAY_NORMAL)
-                            result.success(true)
+                            if (accelerometer == null) {
+                                accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                                    ?: sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+                                    ?: sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+                            }
+                            val sensor = accelerometer
+                            val sm = sensorManager
+                            if (sm == null || sensor == null) {
+                                android.util.Log.w("SENTRY_WATCHDOG", "No motion sensor available for Sentry mode.")
+                                isSentryArmed = false
+                                result.success(false)
+                            } else {
+                                try { sm.unregisterListener(sentrySensorListener) } catch (_: Exception) {}
+                                hasSentryBaseline = false
+                                lastAccelX = 0f
+                                lastAccelY = 0f
+                                lastAccelZ = 0f
+                                sentryArmedAtTime = System.currentTimeMillis()
+                                sentryLastTriggerTime = 0L
+                                val registered = sm.registerListener(sentrySensorListener, sensor, SensorManager.SENSOR_DELAY_UI)
+                                isSentryArmed = registered
+                                if (registered) {
+                                    releaseSentryWakeLock()
+                                    try {
+                                        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                                        sentryWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis:SentryWatchdog")?.apply {
+                                            setReferenceCounted(false)
+                                            acquire(6 * 60 * 60 * 1000L)
+                                        }
+                                    } catch (_: Exception) {}
+                                }
+                                android.util.Log.i("SENTRY_WATCHDOG", "startSentryMode registered=$registered using ${sensor.name}")
+                                result.success(registered)
+                            }
                         } catch (e: Exception) {
                             isSentryArmed = false
+                            releaseSentryWakeLock()
                             result.error("SENTRY_FAILED", e.message, null)
                         }
                     }
 
                     "stopSentryMode" -> {
                         isSentryArmed = false
+                        hasSentryBaseline = false
+                        releaseSentryWakeLock()
                         try {
                             sensorManager?.unregisterListener(sentrySensorListener)
                         } catch (_: Exception) {}

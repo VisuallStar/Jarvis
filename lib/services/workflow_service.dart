@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screen_automation_service.dart';
 import 'sentry_service.dart';
-import 'smart_home_service.dart';
 import 'system_control_service.dart';
 
 /// An autonomous workflow/protocol evolved by J.A.R.V.I.S. (Hermes Agent pattern).
@@ -197,6 +196,9 @@ class WorkflowService extends ChangeNotifier {
           'century mode',
           'centry protocol',
           'centry mode',
+          'sensory protocol',
+          'sensory mode',
+          'sensors on',
           'watchdog',
           'anti theft',
           'anti-theft',
@@ -272,16 +274,10 @@ class WorkflowService extends ChangeNotifier {
       } catch (_) {}
     }
 
-    // 4. Smart Home & IoT Automation Integration
+    // 4. Tactical Sentry Watchdog Integration
     try {
       if (workflow.id == 'sentry') {
         await SentryService.instance.armSentry();
-      } else if (workflow.id == 'night') {
-        await SmartHomeService.instance.turnOff();
-      } else if (workflow.id == 'cinema') {
-        await SmartHomeService.instance.turnOn(brightnessPct: 15);
-      } else if (workflow.id == 'study') {
-        await SmartHomeService.instance.turnOn(brightnessPct: 80);
       }
     } catch (_) {}
 

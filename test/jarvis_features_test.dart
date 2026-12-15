@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,6 +16,7 @@ import 'package:private_agent/services/inbox_service.dart';
 import 'package:private_agent/services/jarvis_service.dart';
 import 'package:private_agent/services/macro_recorder_service.dart';
 import 'package:private_agent/services/message_drafting_service.dart';
+import 'package:private_agent/services/native_bridge_service.dart';
 import 'package:private_agent/services/notes_knowledge_service.dart';
 import 'package:private_agent/services/permission_manager_service.dart';
 import 'package:private_agent/services/air_gesture_service.dart';
@@ -33,7 +35,6 @@ import 'package:private_agent/services/routine_automation_service.dart';
 import 'package:private_agent/services/security_alert_service.dart';
 import 'package:private_agent/services/sentry_service.dart';
 import 'package:private_agent/services/settings_service.dart';
-import 'package:private_agent/services/smart_home_service.dart';
 import 'package:private_agent/services/sound_radar_service.dart';
 import 'package:private_agent/services/sports_service.dart';
 import 'package:private_agent/services/system_diagnostics_service.dart';
@@ -481,7 +482,7 @@ void main() {
     });
   });
 
-  group('New Advanced Capabilities: Vision, Macro Recorder, Smart Home, Commute', () {
+  group('New Advanced Capabilities: Vision, Macro Recorder, Commute', () {
     test('Jarvis Eye Optical Perception synthesizes visual feedback', () async {
       final vision = VisionPerceptionService.instance;
       final mockResult = VisionAnalysisResult(
@@ -533,22 +534,6 @@ void main() {
       await recorder.deleteSkill(skill.id);
     });
 
-    test('Smart Home Service parses voice commands and configures payloads', () async {
-      final smartHome = SmartHomeService.instance;
-
-      final turnOnReply = await smartHome.handleVoiceCommand('turn on the living room light at 80%');
-      expect(turnOnReply, contains('80 percent'));
-
-      final turnOffReply = await smartHome.handleVoiceCommand('turn off the lights');
-      expect(turnOffReply, contains('deactivated'));
-
-      final dimReply = await smartHome.handleVoiceCommand('dim the lights to 15%');
-      expect(dimReply, contains('15 percent'));
-
-      final defaultReply = await smartHome.handleVoiceCommand('toggle smart light');
-      expect(defaultReply, contains('updated'));
-    });
-
     test('Commute & Traffic Service calculates duration, congestion, and departure buffer', () async {
       final commute = CommuteTrafficService.instance;
 
@@ -573,8 +558,20 @@ void main() {
       final macroIntent = JarvisIntent.fallback('record macro Order Starbucks');
       expect(macroIntent.type, JarvisIntentType.macro);
 
-      final smartHomeIntent = JarvisIntent.fallback('turn on the living room light');
-      expect(smartHomeIntent.type, JarvisIntentType.smartHome);
+      final sentryIntent = JarvisIntent.fallback('activate sensory protocol');
+      expect(sentryIntent.type, JarvisIntentType.workflow);
+      expect(sentryIntent.toolArg, 'sentry_arm');
+
+      final sensorsOnIntent = JarvisIntent.fallback('sensors on');
+      expect(sensorsOnIntent.type, JarvisIntentType.workflow);
+      expect(sensorsOnIntent.toolArg, 'sentry_arm');
+
+      final sensorsOffIntent = JarvisIntent.fallback('sensors off');
+      expect(sensorsOffIntent.type, JarvisIntentType.workflow);
+      expect(sensorsOffIntent.toolArg, 'sentry_disarm');
+
+      final airGestureIntent = JarvisIntent.fallback('turn on air gesture sensors');
+      expect(airGestureIntent.type, JarvisIntentType.airGestures);
 
       final commuteIntent = JarvisIntent.fallback('how is traffic to work today');
       expect(commuteIntent.type, JarvisIntentType.commute);
@@ -778,6 +775,36 @@ void main() {
       final protocalMatch = wf.findMatch('engage sentry protocal');
       expect(protocalMatch != null, true);
       expect(protocalMatch!.id, 'sentry');
+    });
+
+    test('SentryService arms, disarms, and handles native movement breaches', () async {
+      await SettingsService.instance.init();
+      await SettingsService.instance.setUseNeuralVoice(false);
+      NativeBridgeService.instance.init();
+      const channel = MethodChannel('com.privateagent/accessibility');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'startSentryMode') return true;
+        if (call.method == 'stopSentryMode') return true;
+        return null;
+      });
+
+      final sentry = SentryService.instance;
+      expect(await sentry.armSentry(), isTrue);
+      expect(sentry.isArmed, isTrue);
+      expect(sentry.breachDetected, isFalse);
+
+      final data = const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('onSentryMovementDetected', {'base64': '', 'delta': 3.5}),
+      );
+      await messenger.handlePlatformMessage('com.privateagent/accessibility', data, (_) {});
+
+      expect(sentry.breachDetected, isTrue);
+      expect(sentry.lastBreachTime, isNotNull);
+
+      expect(await sentry.disarmSentry(), isTrue);
+      expect(sentry.isArmed, isFalse);
+      messenger.setMockMethodCallHandler(channel, null);
     });
 
     test('Questions and educational inquiries never trigger hardware workflows', () {
